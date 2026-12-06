@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SQL compiler state machine</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f4ef;
+      --ink: #1c1915;
+      --muted: #5c564c;
+      --line: #d9d2c5;
+      --card: #fffdf8;
+      --accent: #0f6e56;
+      --accent-soft: #e5f4ef;
+      --side: #8a4b08;
+      --side-soft: #f8efe3;
+      --warn: #8f2d2d;
+      --warn-soft: #f8e8e6;
+      --code: #f3efe6;
+      --shadow: 0 1px 0 rgba(28, 25, 21, 0.04);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #161411;
+        --ink: #f3efe6;
+        --muted: #b7b0a4;
+        --line: #3a342c;
+        --card: #221e1a;
+        --accent: #7dceb6;
+        --accent-soft: #1a3330;
+        --side: #e2b16a;
+        --side-soft: #3a2c1c;
+        --warn: #f0a8a2;
+        --warn-soft: #3a2220;
+        --code: #1a1714;
+        --shadow: none;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 400 16px/1.45 ui-sans-serif, system-ui, sans-serif;
+    }
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 28px 20px 48px;
+    }
+    h1 {
+      font-size: 1.45rem;
+      font-weight: 500;
+      margin: 0 0 6px;
+    }
+    .lede {
+      margin: 0 0 22px;
+      color: var(--muted);
+      max-width: 42rem;
+    }
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+      margin: 0 0 14px;
+    }
+    .step {
+      appearance: none;
+      border: 1.5px solid var(--line);
+      background: var(--card);
+      color: var(--ink);
+      border-radius: 10px;
+      padding: 10px 8px 8px;
+      text-align: left;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+      min-height: 76px;
+    }
+    .step:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .step[aria-current="step"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .step .n {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .step .name {
+      display: block;
+      font-weight: 500;
+      font-size: 0.92rem;
+    }
+    .step .via {
+      display: block;
+      margin-top: 4px;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+    .enters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 0 0 18px;
+    }
+    .pill {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      background: transparent;
+    }
+    .pill.on {
+      color: var(--side);
+      background: var(--side-soft);
+      border-color: transparent;
+    }
+    .detail {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 16px 16px 14px;
+    }
+    .detail h2 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 500;
+    }
+    .meta {
+      margin: 4px 0 12px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .switch {
+      display: flex;
+      gap: 6px;
+      margin: 0 0 10px;
+    }
+    .switch button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--ink);
+      border-radius: 999px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 0.85rem;
+    }
+    .switch button[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+    pre {
+      margin: 0;
+      padding: 12px;
+      overflow: auto;
+      background: var(--code);
+      border-radius: 8px;
+      font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: pre;
+    }
+    .explain { margin: 0 0 14px; }
+    .explain h3 {
+      margin: 14px 0 6px;
+      font-size: 0.95rem;
+      font-weight: 500;
+    }
+    .explain p { margin: 0 0 8px; }
+    .fields {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .fields li {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+    }
+    .fields li.here {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .reject {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-size: 0.9rem;
+    }
+    .reject code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .nav {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .nav button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 8px 12px;
+      cursor: pointer;
+      font: inherit;
+    }
+    .nav button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    @media (max-width: 720px) {
+      .pipeline { grid-template-columns: 1fr 1fr; }
+      .fields { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>SQL compiler state machine</h1>
+    <p class="lede">A SQL string goes in. An executable plan comes out. Select a state to see the value that test actually records.</p>
+    <div class="pipeline" id="pipeline" role="list"></div>
+    <div class="enters" id="enters"></div>
+    <section class="detail" aria-live="polite">
+      <h2 id="stage-title"></h2>
+      <p class="meta" id="stage-meta"></p>
+      <div class="switch" id="switch" hidden></div>
+      <div class="explain" id="explain" hidden></div>
+      <pre id="artifact" tabindex="0"></pre>
+      <div class="reject" id="reject" hidden></div>
+    </section>
+    <div class="nav">
+      <button type="button" id="prev">Previous state</button>
+      <button type="button" id="next">Next state</button>
+    </div>
+  </main>
+  <script>
+    const stages = [
+      {
+        name: "SQL text",
+        via: "input",
+        test: "Shared by the next three tests",
+        enters: [],
+        body: "SELECT * FROM emp WHERE deptno = 10"
+      },
+      {
+        name: "Parse tree",
+        via: "parse",
+        test: "SqlParserTest.testPipeWhere",
+        enters: [],
+        note: "Names are not checked yet.",
+        body: "SELECT *\nFROM `EMP`\nWHERE (`DEPTNO` = 10)"
+      },
+      {
+        name: "Validated",
+        via: "validate",
+        test: "SqlValidatorTest.testPipeSyntaxType",
+        enters: ["catalog"],
+        note: "Names checked. The test records the result row type.",
+        explain: [
+          { h: "What this line is" },
+          { p: "Validated means the parse tree has been checked against the catalog. SqlValidatorTest.testPipeSyntaxType is the test that records the result for SELECT * FROM emp WHERE deptno = 10. In the test source that statement is written from emp |> where deptno = 10, which is the same query. The test calls .type(...) and expects the RecordType shown below." },
+          { h: "Who feeds the catalog" },
+          { p: "The compiler does not invent tables. Something registers them first, and the validator only reads that registry." },
+          { p: "This test feeds the catalog from MockCatalogReaderSimple.registerTableEmp in calcite/testkit/src/main/java/org/apache/calcite/test/catalog/MockCatalogReaderSimple.java. That method adds each EMP column, then calls registerTable." },
+          { p: "In a running Calcite program, the application or an adapter does that job. It registers a schema on the connection: an in-memory object, a CSV directory, or a JDBC database. PlannerImpl.createCatalogReader wraps that schema in a CalciteCatalogReader. The validator receives it as a SqlValidatorCatalogReader and asks whether emp and deptno exist." },
+          { h: "Why DEPTNO is field 7" },
+          { p: "Fields are counted from 0 in the order registerTableEmp added them. DEPTNO is the eighth column, so its index is 7. The next stage writes that index as $7 in =($7, 10). The test prints the RecordType. It does not print the words field 7." },
+          { fields: ["EMPNO", "ENAME", "JOB", "MGR", "HIREDATE", "SAL", "COMM", "DEPTNO", "SLACKER"] },
+          { h: "What the RecordType is" },
+          { p: "The string below is the type of one result row. RecordType(...) is that row: an ordered list of fields. Each field is written as its type, then its name. INTEGER NOT NULL EMPNO means EMPNO is an integer and may not be null. VARCHAR(20) NOT NULL ENAME means ENAME is a string of up to 20 characters. INTEGER MGR has no NOT NULL because the test catalog registered MGR as nullable." },
+          { p: "The final NOT NULL sits outside the parentheses. It belongs to the row itself. A result row is always a row." },
+          { h: "Why every column is listed" },
+          { p: "This query is SELECT *. The star expands to every column of emp, in the catalog order above. WHERE deptno = 10 decides which rows survive. It leaves the shape of each row alone." },
+          { p: "The same test shows a narrower row. SELECT ename, sal FROM emp WHERE sal > 100 is recorded as RecordType(VARCHAR(20) NOT NULL ENAME, INTEGER NOT NULL SAL) NOT NULL." }
+        ],
+        body: "RecordType(INTEGER NOT NULL EMPNO, VARCHAR(20) NOT NULL ENAME, VARCHAR(10) NOT NULL JOB, INTEGER MGR, TIMESTAMP(0) NOT NULL HIREDATE, INTEGER NOT NULL SAL, INTEGER NOT NULL COMM, INTEGER NOT NULL DEPTNO, BOOLEAN NOT NULL SLACKER) NOT NULL"
+      },
+      {
+        name: "Algebra",
+        via: "translate",
+        test: "SqlToRelConverterTest.testPipeWhere",
+        enters: ["catalog"],
+        note: "The RecordType becomes each operator's row type. $7 is field 7.",
+        explain: [
+          { h: "Where the RecordType goes" },
+          { p: "The RecordType from validation is not printed again. It becomes the row type of each operator in the tree below." },
+          { h: "The scan" },
+          { p: "LogicalTableScan reads EMP. Its row type is the table's row type, which is that nine-field RecordType. Each scanned row still has EMPNO through SLACKER." },
+          { h: "The filter" },
+          { p: "LogicalFilter sits on the scan and copies that same row type. SingleRel.deriveRowType returns the input's row type. WHERE deptno = 10 chooses rows. It leaves the columns alone, so the filter's output is still the full RecordType." },
+          { h: "Why the condition says $7" },
+          { p: "The name deptno is looked up in that field list. Field 7 is INTEGER NOT NULL DEPTNO, so the condition becomes a reference to input field 7 compared with the literal 10: =($7, 10). The INTEGER NOT NULL from the RecordType is the type of that reference." },
+          { p: "The algebra print shows the index because the row type is already attached to the operator." }
+        ],
+        body: "LogicalFilter(condition=[=($7, 10)])\n  LogicalTableScan(table=[[CATALOG, SALES, EMP]])"
+      },
+      {
+        name: "Optimized",
+        via: "optimize",
+        test: "RelOptRulesTest.testAggregateConstantKeyRule",
+        enters: ["catalog", "rules"],
+        note: "AGGREGATE_ANY_PULL_UP_CONSTANTS. This fixture is a second statement that still filters deptno = 10.",
+        sql: "select count(*) as c\nfrom sales.emp\nwhere deptno = 10\ngroup by deptno, sal",
+        views: {
+          Before: "LogicalProject(C=[$2])\n  LogicalAggregate(group=[{0, 1}], C=[COUNT()])\n    LogicalProject(DEPTNO=[$7], SAL=[$5])\n      LogicalFilter(condition=[=($7, 10)])\n        LogicalTableScan(table=[[CATALOG, SALES, EMP]])",
+          After: "LogicalProject(C=[$2])\n  LogicalProject(DEPTNO=[10], SAL=[$0], C=[$1])\n    LogicalAggregate(group=[{0}], C=[COUNT()])\n      LogicalProject(SAL=[$5])\n        LogicalFilter(condition=[=($7, 10)])\n          LogicalTableScan(table=[[CATALOG, SALES, EMP]])"
+        }
+      },
+      {
+        name: "Executable plan",
+        via: "implement",
+        test: "RelOptRulesTest.testAggregateConstantKeyRuleInVolcano",
+        enters: ["catalog", "rules"],
+        note: "VolcanoPlanner plus enumerable scan, filter, project, and aggregate rules. Each Logical operator is now Enumerable.",
+        body: "EnumerableProject(C=[$2])\n  EnumerableProject(DEPTNO=[10], SAL=[$0], C=[$1])\n    EnumerableAggregate(group=[{0}], C=[COUNT()])\n      EnumerableProject(SAL=[$5])\n        EnumerableFilter(condition=[=($7, 10)])\n          EnumerableTableScan(table=[[CATALOG, SALES, EMP]])"
+      }
+    ];
+
+    const pipeline = document.getElementById("pipeline");
+    const enters = document.getElementById("enters");
+    const title = document.getElementById("stage-title");
+    const meta = document.getElementById("stage-meta");
+    const explain = document.getElementById("explain");
+    const artifact = document.getElementById("artifact");
+    const reject = document.getElementById("reject");
+    const switcher = document.getElementById("switch");
+    const prev = document.getElementById("prev");
+    const next = document.getElementById("next");
+    let index = 0;
+    let view = "Before";
+
+    stages.forEach(function (stage, i) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "step";
+      button.setAttribute("role", "listitem");
+      button.innerHTML = "<span class=\"n\">" + (i + 1) + "</span><span class=\"name\"></span><span class=\"via\"></span>";
+      button.querySelector(".name").textContent = stage.name;
+      button.querySelector(".via").textContent = stage.via;
+      button.addEventListener("click", function () { show(i); });
+      pipeline.appendChild(button);
+    });
+
+    ["catalog", "rules"].forEach(function (name) {
+      const pill = document.createElement("span");
+      pill.className = "pill";
+      pill.dataset.key = name;
+      pill.textContent = name === "catalog" ? "Catalog enters at validate" : "Rules enter at optimize";
+      enters.appendChild(pill);
+    });
+
+    function show(i) {
+      index = i;
+      const stage = stages[i];
+      Array.from(pipeline.children).forEach(function (button, n) {
+        if (n === i) button.setAttribute("aria-current", "step");
+        else button.removeAttribute("aria-current");
+      });
+      Array.from(enters.children).forEach(function (pill) {
+        pill.classList.toggle("on", stage.enters.indexOf(pill.dataset.key) !== -1);
+      });
+      title.textContent = stage.name;
+      meta.textContent = stage.test + (stage.note ? " · " + stage.note : "");
+      fillExplain(stage);
+      switcher.hidden = !stage.views;
+      switcher.replaceChildren();
+      if (stage.views) {
+        Object.keys(stage.views).forEach(function (key) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = key;
+          button.setAttribute("aria-pressed", String(key === view));
+          button.addEventListener("click", function () {
+            view = key;
+            show(index);
+          });
+          switcher.appendChild(button);
+        });
+        artifact.textContent = stage.sql + "\n\n" + stage.views[view];
+      } else {
+        artifact.textContent = stage.body;
+      }
+      reject.hidden = !stage.reject;
+      reject.textContent = stage.reject || "";
+      prev.disabled = i === 0;
+      next.disabled = i === stages.length - 1;
+    }
+
+    function fillExplain(stage) {
+      explain.replaceChildren();
+      explain.hidden = !stage.explain;
+      if (!stage.explain) return;
+      stage.explain.forEach(function (block) {
+        if (block.h) {
+          const h = document.createElement("h3");
+          h.textContent = block.h;
+          explain.appendChild(h);
+        } else if (block.p) {
+          const p = document.createElement("p");
+          p.textContent = block.p;
+          explain.appendChild(p);
+        } else if (block.fields) {
+          const ol = document.createElement("ol");
+          ol.className = "fields";
+          ol.start = 0;
+          block.fields.forEach(function (name, i) {
+            const li = document.createElement("li");
+            li.textContent = i + "  " + name;
+            if (name === "DEPTNO") li.className = "here";
+            ol.appendChild(li);
+          });
+          explain.appendChild(ol);
+        }
+      });
+    }
+
+    prev.addEventListener("click", function () { if (index > 0) show(index - 1); });
+    next.addEventListener("click", function () { if (index < stages.length - 1) show(index + 1); });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowRight") next.click();
+      if (event.key === "ArrowLeft") prev.click();
+    });
+    show(0);
+  </script>
+</body>
+</html>
